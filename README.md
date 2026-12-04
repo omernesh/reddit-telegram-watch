@@ -1,10 +1,11 @@
 # reddit-telegram-watch
 
-A Hermes Agent skill that watches **Reddit subreddits** and **Telegram
-channels/groups** (including private ones) and forwards posts — media and
-captions — into a **WhatsApp group**, with pacing, daily line caps, failover,
-boilerplate stripping and a strict storage rule: media is deleted locally the
-moment a send is acknowledged.
+A Hermes Agent skill that pulls clips from **three** sources — a Reddit
+watcher, a Telegram mirror (MTProto userbot, private channels included) and a
+public-site scraper for long videos cut down to short clips — and forwards them
+into a **WhatsApp group**, with pacing, daily line caps, failover, boilerplate
+stripping, random source selection and a strict storage rule: media is deleted
+locally the moment a send is acknowledged.
 
 ## What's inside
 
@@ -12,6 +13,11 @@ moment a send is acknowledged.
 |-----|-----------|----------|
 | Reddit | RSS per subreddit, media-hash dedupe | shared send pipeline |
 | Telegram | MTProto userbot (telethon), per-channel watermarks | shared send pipeline |
+| Pornhub-style site | category listing + direct mp4, ffmpeg cut to <=5 min | shared send pipeline |
+
+Selection is random at both levels: a random source per send window, and inside
+each source a random sub-source (subreddit / channel / category) and a random
+item from it — no fixed cursor, no newest-first bias.
 
 Shared pipeline: download → serve copy on any static HTTP host → gateway send
 with `file.url` → ack → delete both copies. Large media must go by URL (inline
@@ -31,6 +37,7 @@ python3 scripts/tg_autodetect_filters.py 'https://t.me/<chat>/<msg-id>'   # lear
 # cron (no_agent, silent on success)
 23 * * * *  python3 scripts/reddit-watch-job.py
 48 * * * *  python3 scripts/tg_monitor_run.py
+0 7,19 * * * python3 scripts/ph_clips.py run --count 1 --send
 ```
 
 See `SKILL.md` for the full runbook, config schemas and the live-learned

@@ -28,6 +28,7 @@ scripts/
   tg_send_wa.py           send a local media file to a WhatsApp chat (+ cleanup)
   tg_monitor_run.py       poll watched TG channels past a watermark, forward new posts
   tg_autodetect_filters.py  # learn a chat's boilerplate prefix/suffix from recent posts
+  ph_clips.py             pornhub leg: listing -> mp4 -> <=5 min cut -> send -> delete
 README.md
 ```
 
@@ -41,7 +42,12 @@ Two ingestion legs, one outbound leg:
    Failover to a second WhatsApp line when the primary line is capped or
    unpaired. Delivery bookkeeping in a local log DB; a watchdog cron alerts when
    a tick stops delivering.
-2. **Telegram leg** (`tg_monitor_run.py`, cron hourly): each watched
+2. **Pornhub leg** (`ph_clips.py`, cron a couple of times a day): scrape a
+   category listing (public HTML, no key), resolve the direct mp4 through the
+   page's `mediaDefinitions` → `video/get_media` hop, cut a random <=N minute
+   segment with ffmpeg over HTTP byte ranges, send, delete. Random category per
+   run from an approved id list.
+3. **Telegram leg** (`tg_monitor_run.py`, cron hourly): each watched
    channel/group has a numeric watermark (last processed message id). New posts
    past the watermark are forwarded — media downloaded via MTProto, caption
    cleaned through per-channel text filters, sent through the same outbound
@@ -64,6 +70,22 @@ POST <CHATLYTICS_API_BASE>/api/v1/send
 Both the serve copy and the local download are deleted once the send is
 acknowledged.
 
+### Random source selection (default on)
+
+Volume stays whatever the operator wants; *which* clip goes out is randomised at
+both levels:
+
+- **Across sources** — the three legs run on their own schedules, so successive
+  sends come from different sources without a shared cursor.
+- **Across sub-sources** — `tg_monitor_run.py` shuffles the channel order every
+  tick and draws a random per-channel budget (`TG_MIRROR_PER_CHANNEL_MAX`,
+  default 3); posts inside a channel are shuffled too, and a post that loses the
+  draw is skipped for good (watermark advances past it). `reddit-watch-run.py`
+  groups candidates by subreddit, shuffles inside each group, then deals one
+  random post per sub per pass (`REDDIT_WATCH_RANDOM=0` restores newest-first).
+  `ph_clips.py` shuffles the approved category ids and the candidate pool, and
+  picks a random start offset inside the source video.
+
 ## Setup
 
 1. Python venv with `telethon`, `qrcode[pil]`, `requests` (see
@@ -76,11 +98,17 @@ acknowledged.
 4. Cron (no_agent, silent on success):
    - `23 * * * *` → `scripts/reddit-watch-job.py` (reddit leg)
    - `48 * * * *` → `scripts/tg_monitor_run.py` (telegram leg)
+   - `0 7,19 * * *` → `scripts/ph_clips.py run --count 1 --send` (pornhub leg)
 
 ## Configuration
 
 - Reddit watch list: `~/.hermes/data/reddit-watch-list.json` (add via
   `reddit-add.py <subreddit-url>`).
+- Pornhub categories: `~/.hermes/data/ph_categories_approved.json`
+  (`[{"id": 9, "name": "Blonde"}, ...]`). Category ids are public site ids
+  (`/video?c=<id>`); build the list once from `/categories` + `sitemap_core.xml`
+  and prune it to taste. `min_duration=10` is the site's own floor, so every
+  candidate is >=10 min and a 5 min clip always means trimming.
 - Telegram watch list: `~/.hermes/data/tg-mirror/watchlist.json`:
 
 ```json

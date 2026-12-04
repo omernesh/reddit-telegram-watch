@@ -74,6 +74,10 @@ if ORDER not in ("fair", "newest", "fifo"):
     print(f"WARN: REDDIT_WATCH_ORDER={ORDER!r} invalid — using 'fair'")
     ORDER = "fair"
 VIDEO_FIRST = os.environ.get("REDDIT_WATCH_VIDEO_FIRST", "1") != "0"  # operator directive: clips before pictures in the send order
+# Truly random pick: newest-first rewarded the same subs every tick. With RANDOM_PICK the
+# order is: shuffle inside each subreddit, then one random post per sub per pass.
+# REDDIT_WATCH_RANDOM=0 restores the newest-first / fair order.
+RANDOM_PICK = os.environ.get("REDDIT_WATCH_RANDOM", "1") != "0"
 VIDEO_TYPES = ("video", "redgifs", "vreddit", "gif")  # playable-clip media types (gif -> mp4 at WA send time)
 # v4.1 #15: a u_ feed answering 403/404 is dead for this many hours (skipped, not a request)
 DEAD_FEED_HOURS = 24.0
@@ -2125,11 +2129,27 @@ def order_send_list(backlog_posts, cands, counts=None):
         ordered = list(backlog_posts) + list(cands)
     else:
         merged = list(backlog_posts) + list(cands)
-        random.shuffle(merged)   # ties land random (the sort below is stable)
-        _epoch0 = datetime.min.replace(tzinfo=timezone.utc).timestamp()   # missing/unparsable <updated> sorts oldest
-        merged.sort(key=lambda p: parse_ts(p.get("updated")).timestamp() if parse_ts(p.get("updated")) else _epoch0,
-                    reverse=True)
-        ordered = fair_interleave(merged, counts or {}) if ORDER == "fair" else merged
+        if RANDOM_PICK:
+            # group by subreddit → random inside the group → fair random interleave
+            random.shuffle(merged)
+            groups = {}
+            for p in merged:
+                groups.setdefault(str(p.get("subreddit") or "").lower(), []).append(p)
+            keys = list(groups)
+            random.shuffle(keys)
+            ordered = []
+            while any(groups[k] for k in keys):
+                for k in keys:
+                    if groups[k]:
+                        ordered.append(groups[k].pop())
+        else:
+            random.shuffle(merged)   # ties land random (the sort below is stable)
+            _epoch0 = datetime.min.replace(tzinfo=timezone.utc).timestamp()   # missing/unparsable <updated> sorts oldest
+            def _when(p):
+                ts = parse_ts(p.get("updated"))
+                return ts.timestamp() if ts else _epoch0
+            merged.sort(key=_when, reverse=True)
+            ordered = fair_interleave(merged, counts or {}) if ORDER == "fair" else merged
     # operator directive: ALWAYS prefer video clips over pictures for the group.
     # Clip posts (video/redgifs/vreddit + gif — gifs convert to mp4 on send) are
     # attempted before image-only posts; each tier keeps its internal order, so

@@ -11,7 +11,7 @@ Rules: serve-copy + file.url send (1MB inline cap), storage rule = delete media
 after send, batch pause between album items, watermark advances only past msgs
 that succeeded or hard-failed 3x (poison skip).
 """
-import os, sys, json, time, shutil, uuid, asyncio, re
+import os, sys, json, time, shutil, uuid, asyncio, re, random
 from pathlib import Path
 
 sys.path = [p for p in sys.path if '.hermes/installs/' not in p]
@@ -28,6 +28,10 @@ SERVE_BASE = 'http://localhost:8080'
 API = 'https://your-chatlytics-host.example/api/v1/send'
 DRY = os.environ.get('TG_MIRROR_DRY') == '1'
 MAX_PER_TICK = int(os.environ.get('TG_MIRROR_MAX', '10'))
+# Truly random source pick: shuffle the channel order every tick and give each
+# channel a random budget, so one busy channel can't drain the whole tick.
+RANDOM_PICK = os.environ.get('TG_MIRROR_RANDOM', '1') == '1'
+PER_CHANNEL_MAX = int(os.environ.get('TG_MIRROR_PER_CHANNEL_MAX', '3'))
 POISON_LIMIT = 3
 BATCH_PAUSE = 4  # seconds between messages of one album
 
@@ -124,7 +128,11 @@ async def main():
         return
 
     tick_summary = []
-    for ch_entry in wl.get('channels', []):
+    tick_sent = 0
+    channels = [c for c in wl.get('channels', []) if c.get('enabled')]
+    if RANDOM_PICK:
+        random.shuffle(channels)
+    for ch_entry in channels:
         if not ch_entry.get('enabled'):
             continue
         ent, wm = ch_entry['entity'], ch_entry.get('watermark', 0)
@@ -132,13 +140,17 @@ async def main():
         chat_title = ch_entry.get('title', str(ent))
         sent = 0
         failed = 0
+        skipped = 0
         new_wm = wm
+        budget = max(0, MAX_PER_TICK - tick_sent)
+        if RANDOM_PICK and budget > 0 and not DRY:
+            budget = min(budget, random.randint(1, max(1, PER_CHANNEL_MAX)))
         try:
             msgs = await client.get_messages(ent, min_id=wm, reverse=True, limit=50)
         except Exception as e:
             log({'tick': time.time(), 'chat': chat_title, 'error': f'fetch: {type(e).__name__}'})
             continue
-        # group albums: collect by grouped_id preserving order
+        # group albums: collect by grouped_id
         batches, order = {}, []
         for m in msgs:
             key = ('a', m.grouped_id) if m.grouped_id else ('s', m.id)
@@ -146,6 +158,8 @@ async def main():
                 batches[key] = []
                 order.append(key)
             batches[key].append(m)
+        if RANDOM_PICK:
+            random.shuffle(order)   # random post inside the channel too
         for key in order:
             group = batches[key]
             first = group[0]
@@ -155,7 +169,16 @@ async def main():
             if fails >= POISON_LIMIT:
                 new_wm = max(new_wm, first.id)
                 continue
-            if sent + len(group) > MAX_PER_TICK and not DRY:
+            if budget <= 0 and not DRY:
+                break  # tick budget spent — leave this channel for the next tick
+            if sent + len(group) > budget and not DRY:
+                if RANDOM_PICK:
+                    # random pick semantics: this post loses the draw for good.
+                    # Advancing the watermark past it is the whole record — it
+                    # will not be fetched again (min_id=wm).
+                    new_wm = max(new_wm, max(m.id for m in group))
+                    skipped += 1
+                    continue
                 break  # leave the rest for next tick (watermark stays behind)
             caption = clean_caption((first.message or ''), rxs)
             try:
@@ -209,7 +232,9 @@ async def main():
                      'error': type(e).__name__ + ': ' + str(e)[:100]})
         if new_wm != wm:
             ch_entry['watermark'] = new_wm
+        tick_sent += sent
         tick_summary.append({'chat': chat_title, 'scanned': len(msgs), 'sent': sent,
+                             'skipped': skipped,
                              'failed': failed, 'watermark': wm, 'new_watermark': new_wm})
 
     save_state(st)
