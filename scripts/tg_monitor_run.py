@@ -109,6 +109,19 @@ def send_media(token, chat, fpath, mtype, caption):
 
 
 SHRINK_MB = int(os.environ.get('TG_MIRROR_SHRINK_MB', '45'))
+QUIET_RE = re.compile(r'until (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z?')
+
+
+def quiet_until_from(why):
+    """Epoch of the end of a gateway 'Inside quiet hours' window, or None."""
+    m = QUIET_RE.search(why or '')
+    if not m:
+        return None
+    try:
+        from datetime import datetime, timezone
+        return datetime.fromisoformat(m.group(1)).replace(tzinfo=timezone.utc).timestamp()
+    except Exception:
+        return None
 
 
 def shrink_video(path):
@@ -161,6 +174,13 @@ async def main():
         print(json.dumps({'error': 'session dead'}))
         return
 
+    quiet_until = float(st.get('quiet_until') or 0)
+    if quiet_until > time.time():
+        print(json.dumps({'quiet': True, 'resume_in_s': int(quiet_until - time.time()),
+                          'summary': []}, ensure_ascii=False))
+        await client.disconnect()
+        return
+
     tick_summary = []
     tick_sent = 0
     channels = [c for c in wl.get('channels', []) if c.get('enabled')]
@@ -176,6 +196,7 @@ async def main():
         failed = 0
         attempts = 0
         skipped = 0
+        quiet_hit = False
         last_err = ''
         new_wm = wm
         budget = max(0, MAX_PER_TICK - tick_sent)
@@ -197,6 +218,8 @@ async def main():
         if RANDOM_PICK:
             random.shuffle(order)   # random post inside the channel too
         for key in order:
+            if quiet_hit and not DRY:
+                break   # gateway is closed for the night
             group = batches[key]
             first = group[0]
             if first.id <= wm:
@@ -242,6 +265,14 @@ async def main():
                         last_err = why
                         log({'tick': time.time(), 'chat': chat_title, 'msg': m.id,
                              'send_error': why[:160]})
+                    if why and 'quiet hours' in why:
+                        qu = quiet_until_from(why)
+                        if qu:
+                            st['quiet_until'] = qu
+                        quiet_hit = True
+                        ok_all = False
+                        cleanup(path)
+                        break
                     if ok:
                         cleanup(path)  # storage rule
                         sent += 1
@@ -265,7 +296,7 @@ async def main():
                 if ok_all:
                     new_wm = max(new_wm, max(m.id for m in group))
                     st.setdefault('fails', {}).pop(str(first.id), None)
-                else:
+                elif not quiet_hit:
                     st.setdefault('fails', {})[str(first.id)] = fails + 1
                 if len(group) > 0:
                     time.sleep(3)  # pace between posts
