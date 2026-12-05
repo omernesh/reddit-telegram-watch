@@ -761,7 +761,9 @@ def arctic_shift_gallery_urls(subreddit, post_id):
 # re-serves the same posts, independent of Reddit's rate limits. Best-effort:
 # a miss never blocks the batch, and the sub stays in stats["failed"] so the
 # failed-first retry keeps trying RSS first on later ticks.
-ARCTIC_FEED_MAX = int(os.environ.get("ARCTIC_FEED_MAX", "18"))   # subs per tick
+ARCTIC_FEED_MAX = int(os.environ.get("ARCTIC_FEED_MAX", "150"))   # subs per tick
+# Reddit RSS answers 404/429 from many hosts; keep this above the watch-list size
+# so every RSS-failed sub is covered by the archive each tick.
 ARCTIC_FEED_FALLBACK = os.environ.get("ARCTIC_FEED_FALLBACK", "1") != "0"
 
 def _arctic_html(p):

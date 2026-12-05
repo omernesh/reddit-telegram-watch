@@ -126,6 +126,19 @@ chat's recent messages and proposes the regexes for you — frequency-analyzed
 first/last lines, URL-bearing promo lines generalized so variable tokens still
 match. Content hashtags (e.g. `#Studio`) are intentionally *not* stripped.
 
+## Feed + failure realities
+
+- Reddit RSS is unreliable from cloud/VPS IPs (404/429 on most subs). The Arctic
+  Shift archive (`arctic-shift.photon-reddit.com/api/posts/search`) is the real
+  feed: keep `ARCTIC_FEED_MAX` above the watch-list size so every RSS-failed sub
+  is covered each tick.
+- Count ATTEMPTS against the per-tick budget, not successes, or a busy channel
+  with a refusing gateway retries its whole backlog every tick.
+- Re-encode large videos before sending (`TG_MIRROR_SHRINK_MB`, default 45):
+  gateway upload limits are often far below the source file size.
+- Record the first send error per channel in the tick summary — otherwise a
+  failure count tells you nothing about why.
+
 ## Gotchas (all learned live)
 
 - Bot-API revocations can't delete messages sent by a different line; WhatsApp

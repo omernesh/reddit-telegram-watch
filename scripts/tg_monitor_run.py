@@ -11,7 +11,7 @@ Rules: serve-copy + file.url send (1MB inline cap), storage rule = delete media
 after send, batch pause between album items, watermark advances only past msgs
 that succeeded or hard-failed 3x (poison skip).
 """
-import os, sys, json, time, shutil, uuid, asyncio, re, random
+import os, sys, json, time, shutil, subprocess, uuid, asyncio, re, random
 from pathlib import Path
 
 sys.path = [p for p in sys.path if '.hermes/installs/' not in p]
@@ -92,16 +92,50 @@ def send_media(token, chat, fpath, mtype, caption):
                       headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token},
                       timeout=300)
     ok = False
+    why = ''
     try:
-        ok = bool(r.json().get('ok'))
+        body = r.json()
+        ok = bool(body.get('ok'))
+        if not ok:
+            why = str(body.get('error') or body)[:160]
     except Exception:
-        pass
+        why = f'http={r.status_code} {(r.text or "")[:120]}'
     # storage rule: serve copy always deleted; source deleted by caller on success
     try:
         dest.unlink()
     except Exception:
         pass
-    return ok
+    return ok, why
+
+
+SHRINK_MB = int(os.environ.get('TG_MIRROR_SHRINK_MB', '45'))
+
+
+def shrink_video(path):
+    """Re-encode an oversized clip to ~720p/2.5Mbps (gateway upload limits are
+    often well below the source size). Returns (path, shrunk); original on error."""
+    try:
+        if os.path.getsize(path) <= SHRINK_MB * 1024 * 1024:
+            return path, False
+    except OSError:
+        return path, False
+    out = path + '.small.mp4'
+    cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', path,
+           '-vf', "scale='if(gt(ih,720),-2,iw)':'if(gt(ih,720),720,ih)'",
+           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27',
+           '-maxrate', '2500k', '-bufsize', '5000k', '-pix_fmt', 'yuv420p',
+           '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', out]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=600)
+        if r.returncode == 0 and os.path.getsize(out) > 100_000:
+            return out, True
+    except Exception:
+        pass
+    try:
+        os.unlink(out)
+    except Exception:
+        pass
+    return path, False
 
 def cleanup(fpath):
     try:
@@ -140,7 +174,9 @@ async def main():
         chat_title = ch_entry.get('title', str(ent))
         sent = 0
         failed = 0
+        attempts = 0
         skipped = 0
+        last_err = ''
         new_wm = wm
         budget = max(0, MAX_PER_TICK - tick_sent)
         if RANDOM_PICK and budget > 0 and not DRY:
@@ -171,7 +207,7 @@ async def main():
                 continue
             if budget <= 0 and not DRY:
                 break  # tick budget spent — leave this channel for the next tick
-            if sent + len(group) > budget and not DRY:
+            if attempts + len(group) > budget and not DRY:
                 if RANDOM_PICK:
                     # random pick semantics: this post loses the draw for good.
                     # Advancing the watermark past it is the whole record — it
@@ -197,7 +233,15 @@ async def main():
                         os.rename(path, path[:-4] + '.mp4')
                         path = path[:-4] + '.mp4'
                     cap = caption if i == 0 else ''
-                    ok = send_media(token, wl['target_chat'], path, mtype, cap)
+                    spath, shrunk = shrink_video(path) if mtype == 'video' else (path, False)
+                    attempts += 1
+                    ok, why = send_media(token, wl['target_chat'], spath, mtype, cap)
+                    if shrunk:
+                        cleanup(spath)
+                    if why and not last_err:
+                        last_err = why
+                        log({'tick': time.time(), 'chat': chat_title, 'msg': m.id,
+                             'send_error': why[:160]})
                     if ok:
                         cleanup(path)  # storage rule
                         sent += 1
@@ -234,7 +278,8 @@ async def main():
             ch_entry['watermark'] = new_wm
         tick_sent += sent
         tick_summary.append({'chat': chat_title, 'scanned': len(msgs), 'sent': sent,
-                             'skipped': skipped,
+                             'skipped': skipped, 'attempts': attempts,
+                             'last_err': last_err[:100],
                              'failed': failed, 'watermark': wm, 'new_watermark': new_wm})
 
     save_state(st)
