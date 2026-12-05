@@ -138,6 +138,11 @@ match. Content hashtags (e.g. `#Studio`) are intentionally *not* stripped.
   gateway upload limits are often far below the source file size.
 - Record the first send error per channel in the tick summary — otherwise a
   failure count tells you nothing about why.
+- The gateway's mimicry layer refuses sends inside a drifting nightly window
+  (e.g. 22:14–06:35, 00:13–07:30). Cache the window end from the first refusal
+  (`state.quiet_until`) and exit ticks quickly until it passes; treat quiet
+  refusals as "not yet", never as media failures (they must not burn the poison
+  counter).
 
 ## Gotchas (all learned live)
 
